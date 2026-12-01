@@ -1,5 +1,49 @@
 # Changelog
-## [v0.4.0](https://github.com/itchyny/aws3/compare/v0.3.0..v0.4.0) (2026-11-15)
+## [v0.5.0](https://github.com/itchyny/aws3/compare/v0.4.0..v0.5.0) (2026-12-01)
+* delete objects in batches of `DeleteObjects` on `rm` with `--recursive` option and `sync`
+  with `--delete` option, up to four batches at once, which makes the deletions of many
+  objects up to 10 times faster, falling back to deleting each object on the storages
+  without support
+* send the batches of `DeleteObjects` again with backoff on the throttling and the transient
+  errors, halving the batches sent at once on the throttling, and the objects failed with
+  the transient errors in the batches again in smaller batches
+* list objects in parallel ranges on `cp` and `mv` with `--recursive` option, which makes
+  the listings of many objects with filters faster
+* ignore the credentials in the environment variables when the profile is specified by
+  `--profile` option
+* report the profile not found in the config files specified by `--profile` option or
+  `AWS_PROFILE`, the source profile of the role not found, the access key in the
+  environment variables without the secret key, and the invalid addressing style in the
+  `s3` section, before any requests
+* report the errors of STS and SSO on resolving the credentials, and of the sessions of
+  directory buckets, with the error codes and the messages
+* resolve the credentials of web identity without the region configured
+* resolve `~` in the paths of `file://` and `fileb://` with `USERPROFILE` on Windows, and
+  the config files with `HOMEDRIVE` and `HOMEPATH` when `HOME` and `USERPROFILE` are unset
+* fail `mv` with `--recursive` option between the same prefix with and without the trailing
+  slash, e.g. `mv s3://bucket/dir s3://bucket/dir/ --recursive`, before any requests instead
+  of deleting the objects after copying them onto themselves
+* keep the objects under the source on `sync` with `--delete` option between the nested
+  prefixes in a bucket, which were deleted while being copied
+* list the source entirely before the transfers on `cp`, `mv`, and `sync` when the
+  destination is under the source in a bucket, so that the copies are not transferred again
+* delete the source of `mv` only if it is the object transferred, so that the object written
+  to the source during the move is kept
+* keep the local file of `mv` modified during the upload instead of removing it
+* keep the files created during the downloads with `--no-overwrite` option, e.g. of another
+  key of the same path like `a//b` and `a/b`
+* fail the downloads in ranges when the response body does not match the requested range,
+  e.g. on the storages ignoring the ranges, instead of writing a broken file
+* detect the case conflicts of the keys being downloaded with `--case-conflict` option, and
+  delete the local files on `sync` with `--delete` option before comparing the next files,
+  so that the downloads of the keys differing only by case are kept
+* keep the local files differing only by case from the keys downloaded or skipped on `sync`
+  with `--delete` option, which are the same files on case-insensitive file systems
+* abort the multipart uploads cancelled by Ctrl-C while aborting them, and wait for the
+  parts in progress before aborting the failed multipart uploads, so that no parts remain
+* stop reading `AWS_DEFAULT_PROFILE` environment variable, which is no longer documented
+
+## [v0.4.0](https://github.com/itchyny/aws3/compare/v0.3.0..v0.4.0) (2026-11-18)
 * support `api` subcommand compatible with `aws s3api` for 45 commonly used operations of
   objects, listing, multipart uploads, buckets, configurations of versioning, public access
   blocks, policies, encryption, lifecycle, CORS, ACLs, notifications, logging, and tagging,
