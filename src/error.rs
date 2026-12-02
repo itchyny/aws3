@@ -108,11 +108,28 @@ impl Error {
                     ),
                 }),
             },
-            SdkError::DispatchFailure(failure) if failure.is_io() || failure.is_timeout() => {
+            SdkError::DispatchFailure(failure)
+                if failure.is_io() || failure.is_timeout() || is_closed(&err) =>
+            {
                 match find_source::<ConnectionError>(&err) {
                     Some(connection) => {
                         let tls = find_source::<rustls::Error>(&err);
                         match (&connection.proxy_url, tls) {
+                            // The connections closed without the responses are
+                            // reported as the failures of the proxies for the
+                            // requests of HTTP forwarded by them.
+                            (proxy_url, _) if is_closed(&err) => match proxy_url {
+                                Some(proxy_url) if connection.url.starts_with("http://") => {
+                                    Self::new(format!(
+                                        "Failed to connect to proxy URL: \"{proxy_url}\""
+                                    ))
+                                }
+                                _ => Self::new(format!(
+                                    "Connection was closed before we received a valid \
+                                     response from endpoint URL: \"{}\".",
+                                    connection.url
+                                )),
+                            },
                             // The connections to the servers are made through
                             // the proxy, which the AWS CLI reports on the failures.
                             (Some(proxy_url), _)
@@ -514,6 +531,11 @@ fn endpoint_error(message: &str) -> Error {
         return Error::param_validation(format!("Parameter validation failed:\n{message}"));
     }
     Error::new(message)
+}
+
+/// Returns whether the connection is closed before the response.
+fn is_closed(err: &(dyn std::error::Error + 'static)) -> bool {
+    find_source::<hyper::Error>(err).is_some_and(hyper::Error::is_incomplete_message)
 }
 
 /// Returns whether the error of the request to the URL through a proxy is

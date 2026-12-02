@@ -91,6 +91,60 @@ fn read_timeout() {
 }
 
 #[test]
+fn closed_connection() {
+    let env = Env::new();
+    // The server reads the requests but closes the connections without the
+    // responses.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    std::thread::spawn({
+        let count = count.clone();
+        move || {
+            use std::io::Read;
+            for mut stream in listener.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = stream.read(&mut [0; 4096]);
+            }
+        }
+    });
+    for option in [None, Some("--no-verify-ssl")] {
+        let args = [
+            &["ls", "s3://bucket/", "--endpoint-url", &endpoint][..],
+            option.as_slice(),
+        ]
+        .concat();
+        // The closed connections are retried.
+        count.store(0, std::sync::atomic::Ordering::SeqCst);
+        let result = env.run_with_env(&args, &[("AWS_MAX_ATTEMPTS", "2")]);
+        assert_eq!(result.code, 255, "{}", result.stderr);
+        assert!(
+            result.stderr.contains(&format!(
+                "Connection was closed before we received a valid response from \
+                 endpoint URL: \"{endpoint}/bucket?"
+            )),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // The proxies closing the connections of the forwarded requests are
+        // reported as the failures of the proxies.
+        let args = [&["ls", "s3://bucket/"][..], option.as_slice()].concat();
+        let envs = [("HTTP_PROXY", endpoint.as_str()), ("AWS_MAX_ATTEMPTS", "1")];
+        let result = env.run_with_env(&args, &envs);
+        assert_eq!(result.code, 255, "{}", result.stderr);
+        assert!(
+            result
+                .stderr
+                .contains(&format!("Failed to connect to proxy URL: \"{endpoint}\"")),
+            "{}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
 fn reset_connection() {
     let env = Env::new();
     // The server reads the requests but resets the connections.
