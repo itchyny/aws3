@@ -14,6 +14,7 @@ use aws_smithy_runtime_api::client::http::{
 use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_types::body::SdkBody;
+use aws_smithy_types::retry::ErrorKind;
 use http::Uri;
 use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
@@ -119,12 +120,35 @@ impl HttpConnector for Connector {
                         ConnectorError::io(err.into())
                     }
                 } else {
-                    ConnectorError::other(err.into(), None)
+                    match std::error::Error::source(&err)
+                        .and_then(|err| err.downcast_ref::<hyper::Error>())
+                    {
+                        Some(hyper_err) => connector_error(hyper_err)(err.into()),
+                        None => ConnectorError::other(err.into(), None),
+                    }
                 }
             })?;
             HttpResponse::try_from(response.map(SdkBody::from_body_1_x))
                 .map_err(|err| ConnectorError::other(err.into(), None))
         })
+    }
+}
+
+/// Returns the constructor of the error from the error of hyper, classified
+/// like the client of the SDK to retry the same errors, e.g. the connections
+/// reset or closed before the responses.
+fn connector_error(err: &hyper::Error) -> fn(BoxError) -> ConnectorError {
+    if err.is_user() {
+        ConnectorError::user
+    } else if err.is_closed()
+        || err.is_canceled()
+        || sources(err).any(|err| err.is::<std::io::Error>())
+    {
+        ConnectorError::io
+    } else if err.is_incomplete_message() {
+        |err| ConnectorError::other(err, Some(ErrorKind::TransientError))
+    } else {
+        |err| ConnectorError::other(err, None)
     }
 }
 

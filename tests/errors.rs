@@ -90,6 +90,51 @@ fn read_timeout() {
     drop(listener);
 }
 
+#[test]
+fn reset_connection() {
+    let env = Env::new();
+    // The server reads the requests but resets the connections.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    std::thread::spawn({
+        let count = count.clone();
+        move || {
+            use tokio::io::AsyncReadExt;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let _ = stream.read(&mut [0; 4096]).await;
+                    let _ = stream.set_zero_linger();
+                }
+            });
+        }
+    });
+    // The reset connections are retried by both of the clients.
+    for option in [None, Some("--no-verify-ssl")] {
+        let args = [
+            &["ls", "s3://bucket/", "--endpoint-url", &endpoint][..],
+            option.as_slice(),
+        ]
+        .concat();
+        count.store(0, std::sync::atomic::Ordering::SeqCst);
+        let result = env.run_with_env(&args, &[("AWS_MAX_ATTEMPTS", "2")]);
+        assert_eq!(result.code, 255, "{}", result.stderr);
+        assert_eq!(
+            count.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "{option:?}: {}",
+            result.stderr
+        );
+    }
+}
+
 /// Starts the server responding to every request with the status and the body,
 /// and returns the endpoint and the counter of the requests.
 fn serve(
