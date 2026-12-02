@@ -15,10 +15,12 @@ use aws_smithy_runtime_api::client::orchestrator::{HttpRequest, HttpResponse};
 use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_types::body::SdkBody;
 use http::Uri;
+use hyper::rt::{Read, ReadBufCursor, Write};
 use hyper_rustls::{HttpsConnector, MaybeHttpsStream};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector as TcpConnector;
 use hyper_util::client::legacy::connect::proxy::Tunnel;
+use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::client::proxy::matcher::Matcher;
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -43,11 +45,12 @@ pub fn http_client(
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(NoVerifier(provider)))
         .with_no_client_auth();
+    let matcher = Arc::new(Matcher::from_env());
     let mut tcp = TcpConnector::new();
     tcp.enforce_http(false);
     tcp.set_connect_timeout(connect_timeout);
     // The connections to the proxies of HTTPS are also not verified, and use
-    // HTTP/1.1 for the CONNECT requests.
+    // HTTP/1.1 for the CONNECT requests and the forwarded requests.
     let proxy = hyper_rustls::HttpsConnectorBuilder::new()
         .with_tls_config(config.clone())
         .https_or_http()
@@ -61,11 +64,12 @@ pub fn http_client(
         .wrap_connector(ProxyConnector {
             tcp,
             proxy,
-            matcher: Arc::new(Matcher::from_env()),
+            matcher: matcher.clone(),
         });
     // The connector is shared to reuse the connections across the requests.
     let connector = SharedHttpConnector::new(Connector {
         client: Client::builder(TokioExecutor::new()).build(https),
+        matcher,
         read_timeout,
     });
     Ok(http_client_fn(move |_, _| connector.clone()))
@@ -74,17 +78,32 @@ pub fn http_client(
 #[derive(Debug)]
 struct Connector {
     client: Client<HttpsConnector<ProxyConnector>, SdkBody>,
+    matcher: Arc<Matcher>,
     read_timeout: Option<Duration>,
 }
 
 impl HttpConnector for Connector {
     fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
         let client = self.client.clone();
+        let matcher = self.matcher.clone();
         let read_timeout = self.read_timeout;
         HttpConnectorFuture::new(async move {
-            let request = request
+            let mut request = request
                 .try_into_http1x()
                 .map_err(|err| ConnectorError::user(err.into()))?;
+            // The requests of HTTP forwarded by the proxies carry the
+            // credentials of the proxies, which the CONNECT requests carry
+            // for the requests of HTTPS.
+            if request.uri().scheme() == Some(&http::uri::Scheme::HTTP)
+                && let Some(auth) = matcher
+                    .intercept(request.uri())
+                    .and_then(|intercept| intercept.basic_auth().cloned())
+            {
+                request
+                    .headers_mut()
+                    .entry(http::header::PROXY_AUTHORIZATION)
+                    .or_insert(auth);
+            }
             let response = client.request(request);
             let response = match read_timeout {
                 Some(timeout) => tokio::time::timeout(timeout, response)
@@ -128,7 +147,9 @@ fn is_connect_timeout(err: &(dyn std::error::Error + 'static)) -> bool {
 }
 
 /// Connects to the servers directly or through the CONNECT tunnels of the
-/// proxies, over which the TLS connections are established.
+/// proxies, over which the TLS connections are established. The requests of
+/// HTTP are forwarded by the proxies instead, since the proxies may allow the
+/// CONNECT requests only to the ports of HTTPS.
 #[derive(Clone, Debug)]
 struct ProxyConnector {
     tcp: TcpConnector,
@@ -139,7 +160,7 @@ struct ProxyConnector {
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
 impl Service<Uri> for ProxyConnector {
-    type Response = MaybeHttpsStream<TokioIo<TcpStream>>;
+    type Response = Stream;
     type Error = BoxError;
     type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
 
@@ -149,18 +170,86 @@ impl Service<Uri> for ProxyConnector {
 
     fn call(&mut self, dst: Uri) -> Self::Future {
         match self.matcher.intercept(&dst) {
-            Some(intercept) => {
+            Some(intercept) if dst.scheme() == Some(&http::uri::Scheme::HTTPS) => {
                 let mut tunnel = Tunnel::new(intercept.uri().clone(), self.proxy.clone());
                 if let Some(auth) = intercept.basic_auth() {
                     tunnel = tunnel.with_auth(auth.clone());
                 }
-                Box::pin(async move { Ok(tunnel.call(dst).await?) })
+                Box::pin(async move { Ok(Stream::new(tunnel.call(dst).await?, false)) })
+            }
+            Some(intercept) => {
+                let connecting = self.proxy.clone().call(intercept.uri().clone());
+                Box::pin(async move { Ok(Stream::new(connecting.await?, true)) })
             }
             None => {
                 let connecting = self.tcp.call(dst);
-                Box::pin(async move { Ok(MaybeHttpsStream::Http(connecting.await?)) })
+                Box::pin(async move {
+                    Ok(Stream::new(
+                        MaybeHttpsStream::Http(connecting.await?),
+                        false,
+                    ))
+                })
             }
         }
+    }
+}
+
+/// The connection to the server, or to the proxy forwarding the requests,
+/// to which the client sends the requests in the absolute form.
+struct Stream {
+    inner: MaybeHttpsStream<TokioIo<TcpStream>>,
+    forwarded: bool,
+}
+
+impl Stream {
+    fn new(inner: MaybeHttpsStream<TokioIo<TcpStream>>, forwarded: bool) -> Self {
+        Self { inner, forwarded }
+    }
+}
+
+impl Connection for Stream {
+    fn connected(&self) -> Connected {
+        self.inner.connected().proxy(self.forwarded)
+    }
+}
+
+impl Read for Stream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_read(cx, buf)
+    }
+}
+
+impl Write for Stream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.get_mut().inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
     }
 }
 

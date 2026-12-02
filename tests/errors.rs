@@ -715,16 +715,37 @@ fn proxy() {
     env.run_with_env(&["ls", "s3://bucket/"], &envs).success();
     assert_eq!(proxy.requests().len(), 2);
 
-    // The client of --no-verify-ssl tunnels the requests.
+    // The client of --no-verify-ssl also forwards the requests.
     env.run_with_env(
         &["ls", "s3://bucket/", "--no-verify-ssl"],
         &[("HTTP_PROXY", &url)],
     )
     .success();
     let requests = proxy.requests();
-    let host = env.endpoint().trim_start_matches("http://");
-    assert_eq!(requests[2].line, format!("CONNECT {host} HTTP/1.1"));
+    assert!(requests[2].line.starts_with(&prefix), "{requests:?}");
     assert_eq!(requests[2].auth.as_deref(), Some("Basic dXNlcjpwYXNz"));
+
+    // The responses of the proxies are the responses of the requests, e.g.
+    // when the proxy fails to connect to the server.
+    let (proxy_url, _) = serve("503 Service Unavailable", "");
+    for args in [
+        &["ls", "s3://bucket/"][..],
+        &["ls", "s3://bucket/", "--no-verify-ssl"],
+    ] {
+        let envs = [
+            ("HTTP_PROXY", proxy_url.as_str()),
+            ("AWS_MAX_ATTEMPTS", "1"),
+        ];
+        let result = env.run_with_env(args, &envs);
+        assert_eq!(result.code, 254, "{}", result.stderr);
+        assert!(
+            result
+                .stderr
+                .contains("(503) when calling the ListObjectsV2 operation"),
+            "{}",
+            result.stderr
+        );
+    }
 
     // The failures of the connections to the proxy are reported with the URL
     // of the proxy, whose credentials are masked like the AWS CLI.
@@ -836,7 +857,7 @@ fn https_proxy() {
     );
 
     // The requests to the HTTP endpoint are forwarded over the TLS connection
-    // to the proxy, or tunneled with --no-verify-ssl.
+    // to the proxy, with or without the verification of the certificate.
     let env = Env::new();
     env.bucket("bucket");
     let proxy = env.tls_proxy();
@@ -853,8 +874,7 @@ fn https_proxy() {
     assert_eq!(requests.len(), 2, "{requests:?}");
     let prefix = format!("GET {}/bucket", env.endpoint());
     assert!(requests[0].line.starts_with(&prefix), "{requests:?}");
-    let host = env.endpoint().trim_start_matches("http://");
-    assert_eq!(requests[1].line, format!("CONNECT {host} HTTP/1.1"));
+    assert!(requests[1].line.starts_with(&prefix), "{requests:?}");
     let result = env.run_with_env(&["ls", "s3://bucket/"], &envs);
     assert_eq!(
         result.stderr,
