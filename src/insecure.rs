@@ -28,7 +28,7 @@ use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use tokio::net::TcpStream;
 use tower_service::Service;
 
-use crate::error::Error;
+use crate::error::{Error, Timeout, TimeoutError, sources};
 
 /// Creates an HTTP client which accepts any certificates of the servers, and
 /// sends the requests through the proxies of the environment variables.
@@ -89,12 +89,16 @@ impl HttpConnector for Connector {
             let response = match read_timeout {
                 Some(timeout) => tokio::time::timeout(timeout, response)
                     .await
-                    .map_err(|err| ConnectorError::timeout(err.into()))?,
+                    .map_err(|err| timeout_error(Timeout::Read, err.into()))?,
                 None => response.await,
             };
             let response = response.map_err(|err| {
                 if err.is_connect() {
-                    ConnectorError::io(err.into())
+                    if is_connect_timeout(&err) {
+                        timeout_error(Timeout::Connect, err.into())
+                    } else {
+                        ConnectorError::io(err.into())
+                    }
                 } else {
                     ConnectorError::other(err.into(), None)
                 }
@@ -103,6 +107,24 @@ impl HttpConnector for Connector {
                 .map_err(|err| ConnectorError::other(err.into(), None))
         })
     }
+}
+
+fn timeout_error(kind: Timeout, source: BoxError) -> ConnectorError {
+    ConnectorError::timeout(Box::new(TimeoutError { kind, source }))
+}
+
+/// Returns whether the error is the timeout of the connection, which the TCP
+/// connector reports by the I/O error of `TimedOut` wrapping `Elapsed`, unlike
+/// the timeouts of the connections reported by the system.
+fn is_connect_timeout(err: &(dyn std::error::Error + 'static)) -> bool {
+    sources(err).any(|err| {
+        err.downcast_ref::<std::io::Error>().is_some_and(|err| {
+            err.kind() == std::io::ErrorKind::TimedOut
+                && err
+                    .get_ref()
+                    .is_some_and(|inner| inner.is::<tokio::time::error::Elapsed>())
+        })
+    })
 }
 
 /// Connects to the servers directly or through the CONNECT tunnels of the
@@ -189,5 +211,28 @@ impl ServerCertVerifier for NoVerifier {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connect_timeouts() {
+        let elapsed = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::ZERO, std::future::pending::<()>()).await
+            })
+            .unwrap_err();
+        let err = std::io::Error::new(std::io::ErrorKind::TimedOut, elapsed);
+        assert!(is_connect_timeout(&err));
+        // The timeouts of the connections reported by the system are not the
+        // timeouts of the connector.
+        let err = std::io::Error::from(std::io::ErrorKind::TimedOut);
+        assert!(!is_connect_timeout(&err));
     }
 }

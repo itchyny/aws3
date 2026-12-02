@@ -126,10 +126,22 @@ impl Error {
                                 "SSL validation failed for {} {tls}",
                                 connection.url
                             )),
-                            _ => Self::new(format!(
-                                "Could not connect to the endpoint URL: \"{}\"",
-                                connection.url
-                            )),
+                            _ => Self::new(
+                                match find_source::<TimeoutError>(&err).map(|err| err.kind) {
+                                    Some(Timeout::Connect) => format!(
+                                        "Connect timeout on endpoint URL: \"{}\"",
+                                        connection.url
+                                    ),
+                                    Some(Timeout::Read) => format!(
+                                        "Read timeout on endpoint URL: \"{}\"",
+                                        connection.url
+                                    ),
+                                    None => format!(
+                                        "Could not connect to the endpoint URL: \"{}\"",
+                                        connection.url
+                                    ),
+                                },
+                            ),
                         }
                     }
                     None => Self::new(format!(
@@ -293,6 +305,34 @@ impl std::fmt::Display for ConnectionError {
 }
 
 impl std::error::Error for ConnectionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.source.as_ref())
+    }
+}
+
+/// The kinds of the timeouts of the requests, which the AWS CLI reports as
+/// `ConnectTimeoutError` and `ReadTimeoutError` of botocore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timeout {
+    Connect,
+    Read,
+}
+
+/// The timeout of a request with its kind, which the HTTP clients report in
+/// place of their own errors of the timeouts.
+#[derive(Debug)]
+pub struct TimeoutError {
+    pub kind: Timeout,
+    pub source: BoxError,
+}
+
+impl std::fmt::Display for TimeoutError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.source.fmt(f)
+    }
+}
+
+impl std::error::Error for TimeoutError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         Some(self.source.as_ref())
     }
@@ -503,7 +543,7 @@ fn find_source<'a, T: std::error::Error + 'static>(
 
 /// Returns the error and its sources, including the errors wrapped by the I/O
 /// errors whose sources skip them.
-fn sources<'a>(
+pub fn sources<'a>(
     err: &'a (dyn std::error::Error + 'static),
 ) -> impl Iterator<Item = &'a (dyn std::error::Error + 'static)> {
     std::iter::successors(Some(err), |err| {

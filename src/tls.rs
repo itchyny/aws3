@@ -9,11 +9,16 @@ use aws_smithy_http_client::proxy::ProxyConfig;
 use aws_smithy_http_client::tls::rustls_provider::CryptoMode;
 use aws_smithy_http_client::tls::{Provider, TlsContext, TrustStore};
 use aws_smithy_http_client::{Builder, Connector};
+use aws_smithy_runtime_api::client::http::{
+    HttpClient, HttpConnector, HttpConnectorFuture, SharedHttpConnector, http_client_fn,
+};
+use aws_smithy_runtime_api::client::orchestrator::HttpRequest;
+use aws_smithy_runtime_api::client::result::ConnectorError;
 use aws_smithy_types::base64;
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 
-use crate::error::Error;
+use crate::error::{Error, Timeout, TimeoutError, sources};
 
 /// Creates an HTTP client trusting the certificates in the CA bundle, or the
 /// Mozilla root certificates like the AWS CLI. Loading the certificates of the
@@ -32,17 +37,57 @@ pub fn http_client(ca_bundle: Option<&Path>) -> Result<SharedHttpClient, Error> 
         .map_err(|err| Error::new(err.to_string()))?;
     // The connectors are built like the client of the SDK with the timeouts
     // and the sleep of the runtime, which the client caches by the settings.
-    Ok(
-        Builder::new().build_with_connector_fn(move |settings, components| {
-            let mut builder = Connector::builder()
-                .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
-                .tls_context(tls_context.clone())
-                .proxy_config(ProxyConfig::from_env());
-            builder.set_connector_settings(settings.cloned());
-            builder.set_sleep_impl(components.and_then(|components| components.sleep_impl()));
-            builder.build()
-        }),
-    )
+    let client = Builder::new().build_with_connector_fn(move |settings, components| {
+        let mut builder = Connector::builder()
+            .tls_provider(Provider::Rustls(CryptoMode::AwsLc))
+            .tls_context(tls_context.clone())
+            .proxy_config(ProxyConfig::from_env());
+        builder.set_connector_settings(settings.cloned());
+        builder.set_sleep_impl(components.and_then(|components| components.sleep_impl()));
+        builder.build()
+    });
+    Ok(with_timeout_errors(client))
+}
+
+/// Wraps the HTTP client to report the timeouts by `TimeoutError`.
+fn with_timeout_errors(inner: SharedHttpClient) -> SharedHttpClient {
+    http_client_fn(move |settings, components| {
+        SharedHttpConnector::new(TimeoutConnector(inner.http_connector(settings, components)))
+    })
+}
+
+#[derive(Debug)]
+struct TimeoutConnector(SharedHttpConnector);
+
+impl HttpConnector for TimeoutConnector {
+    fn call(&self, request: HttpRequest) -> HttpConnectorFuture {
+        let future = self.0.call(request);
+        HttpConnectorFuture::new(async move {
+            future.await.map_err(|err| match timeout_kind(&err) {
+                Some(kind) => ConnectorError::timeout(Box::new(TimeoutError {
+                    kind,
+                    source: err.into_source(),
+                })),
+                None => err,
+            })
+        })
+    }
+}
+
+/// Returns the kind of the timeout of the client of the SDK, which reports the
+/// timeouts by `HttpTimeoutError`, whose type is private but whose message
+/// tells the kind, e.g. `HTTP connect timeout occurred after 1s`.
+fn timeout_kind(err: &(dyn std::error::Error + 'static)) -> Option<Timeout> {
+    sources(err).find_map(|err| {
+        let message = err.to_string();
+        if message.starts_with("HTTP connect timeout") {
+            Some(Timeout::Connect)
+        } else if message.starts_with("HTTP read timeout") {
+            Some(Timeout::Read)
+        } else {
+            None
+        }
+    })
 }
 
 /// Loads the certificates in the CA bundle, which are validated here because
@@ -93,6 +138,31 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(decoded, certs);
+    }
+
+    #[test]
+    fn timeout_kinds() {
+        #[derive(Debug)]
+        struct Message(&'static str);
+        impl std::fmt::Display for Message {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(self.0)
+            }
+        }
+        impl std::error::Error for Message {}
+        // The messages of `HttpTimeoutError`, which may be wrapped by the I/O
+        // errors whose sources skip them.
+        for (message, expected) in [
+            (
+                "HTTP connect timeout occurred after 1s",
+                Some(Timeout::Connect),
+            ),
+            ("HTTP read timeout occurred after 1s", Some(Timeout::Read)),
+            ("connection refused", None),
+        ] {
+            let err = std::io::Error::other(Message(message));
+            assert_eq!(timeout_kind(&err), expected, "{message}");
+        }
     }
 
     #[test]

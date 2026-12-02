@@ -62,6 +62,34 @@ fn connection_refused() {
     );
 }
 
+#[test]
+fn read_timeout() {
+    let env = Env::new();
+    // The listener accepts the connections in the backlog but never responds.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    for args in [
+        &["ls", "s3://bucket/"][..],
+        &["ls", "s3://bucket/", "--no-verify-ssl"],
+    ] {
+        let args = [
+            args,
+            &["--endpoint-url", &endpoint, "--cli-read-timeout", "1"],
+        ]
+        .concat();
+        let result = env.run_with_env(&args, &[("AWS_MAX_ATTEMPTS", "1")]);
+        assert_eq!(result.code, 255, "{}", result.stderr);
+        assert!(
+            result.stderr.contains(&format!(
+                "Read timeout on endpoint URL: \"{endpoint}/bucket?"
+            )),
+            "{}",
+            result.stderr
+        );
+    }
+    drop(listener);
+}
+
 /// Starts the server responding to every request with the status and the body,
 /// and returns the endpoint and the counter of the requests.
 fn serve(
@@ -724,9 +752,7 @@ fn proxy() {
     let result = env.run_with_env(&args, &envs);
     assert_eq!(result.code, 255, "{}", result.stderr);
     assert!(
-        result
-            .stderr
-            .contains("Could not connect to the endpoint URL"),
+        result.stderr.contains("Read timeout on endpoint URL"),
         "{}",
         result.stderr
     );
