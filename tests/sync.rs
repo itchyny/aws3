@@ -176,6 +176,32 @@ fn sync_s3_to_s3() {
 }
 
 #[test]
+fn sync_filters_bracket_root() {
+    let env = Env::new();
+    env.bucket("bucket");
+    env.object("bucket", "p/x", "remote");
+    env.object("bucket", "p/y", "remote");
+    env.write("[b]/x", "local");
+    // The root with `[` matches itself, so the excluded file is neither
+    // deleted nor uploaded.
+    let args = ["--exclude", "x", "--delete", "--no-progress"];
+    let result = env
+        .run(&[&["sync", "s3://bucket/p/", "[b]"][..], &args].concat())
+        .success();
+    assert_eq!(result.lines(), ["download: s3://bucket/p/y to [b]/y"]);
+    assert_eq!(env.read("[b]/x"), b"local");
+    let result = env
+        .run(&[&["sync", "[b]", "s3://bucket/p/"][..], &args].concat())
+        .success();
+    assert!(
+        result.lines().iter().all(|line| !line.contains("x")),
+        "{}",
+        result.stdout
+    );
+    assert_eq!(env.object_content("bucket", "p/x").unwrap(), b"remote");
+}
+
+#[test]
 fn sync_special_characters() {
     let env = Env::new();
     env.bucket("bucket");

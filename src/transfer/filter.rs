@@ -47,15 +47,27 @@ impl Filters {
     }
 }
 
-/// Joins the pattern to the root in the same way as `os.path.join` of Python.
+/// Joins the pattern to the root in the same way as `os.path.join` of Python,
+/// where `*`, `?` and `[` of the root are escaped like `glob.escape`, so that
+/// the root matches itself (the AWS CLI does not escape them, so the filters
+/// under a directory like `[b]` do not match its files).
 fn join(root: &str, pattern: &str) -> String {
     if pattern.starts_with('/') || root.is_empty() {
-        pattern.to_owned()
-    } else if root.ends_with('/') || root.ends_with(std::path::MAIN_SEPARATOR) {
-        format!("{root}{pattern}")
-    } else {
-        format!("{root}{}{pattern}", std::path::MAIN_SEPARATOR)
+        return pattern.to_owned();
     }
+    let mut joined = String::with_capacity(root.len() + pattern.len() + 1);
+    for ch in root.chars() {
+        if matches!(ch, '*' | '?' | '[') {
+            joined.extend(['[', ch, ']']);
+        } else {
+            joined.push(ch);
+        }
+    }
+    if !root.ends_with(['/', std::path::MAIN_SEPARATOR]) {
+        joined.push(std::path::MAIN_SEPARATOR);
+    }
+    joined.push_str(pattern);
+    joined
 }
 
 /// Matches the name against the shell-style pattern in the same way as
@@ -178,5 +190,16 @@ mod tests {
         let filters = Filters::new(&[Filter::Exclude("sub/*".into())], "bucket/rec", "/dest");
         assert!(filters.is_included("bucket/rec/a.txt", false));
         assert!(!filters.is_included("bucket/rec/sub/b.json", false));
+    }
+
+    // The roots of the local paths assume Unix.
+    #[cfg(unix)]
+    #[test]
+    fn filters_escaped_roots() {
+        let filters = Filters::new(&[Filter::Exclude("x".into())], "/src/[b]", "bucket/a*?/");
+        assert!(!filters.is_included("/src/[b]/x", true));
+        assert!(filters.is_included("/src/b/x", true));
+        assert!(!filters.is_included("bucket/a*?/x", false));
+        assert!(filters.is_included("bucket/abc/x", false));
     }
 }
