@@ -16,37 +16,31 @@ use crate::path::split_bucket_key;
 /// The maximum number of the ranges of the keys listed in parallel.
 const MAX_LIST_RANGES: usize = 16;
 
-/// Creates the filters rooted at the source and the destination.
-pub(super) fn create_filters(ctx: &Context) -> Filters {
+/// Creates the filters rooted at the source or the destination path.
+pub(super) fn create_filters(ctx: &Context, path: &str) -> Filters {
     let dir_op = ctx.options.dir_op;
-    let root = |path: &str| {
-        if let Some(path) = path.strip_prefix("s3://") {
-            let (bucket, key) = split_bucket_key(path);
-            let key = if !dir_op && !key.ends_with('/') {
-                key.rsplit_once('/').map_or("", |(dir, _)| dir)
-            } else {
-                key
-            };
-            format!("{bucket}/{key}")
-        } else if dir_op {
-            paths::abspath(path)
+    let root = if let Some(path) = path.strip_prefix("s3://") {
+        let (bucket, key) = split_bucket_key(path);
+        let key = if !dir_op && !key.ends_with('/') {
+            key.rsplit_once('/').map_or("", |(dir, _)| dir)
         } else {
-            let parent = Path::new(path)
-                .parent()
-                .map(|parent| parent.to_string_lossy().into_owned());
-            paths::abspath(
-                parent
-                    .as_deref()
-                    .filter(|parent| !parent.is_empty())
-                    .unwrap_or("."),
-            )
-        }
+            key
+        };
+        format!("{bucket}/{key}")
+    } else if dir_op {
+        paths::abspath(path)
+    } else {
+        let parent = Path::new(path)
+            .parent()
+            .map(|parent| parent.to_string_lossy().into_owned());
+        paths::abspath(
+            parent
+                .as_deref()
+                .filter(|parent| !parent.is_empty())
+                .unwrap_or("."),
+        )
     };
-    Filters::new(
-        &ctx.options.filters,
-        &root(&ctx.plan.src),
-        &root(&ctx.plan.dest),
-    )
+    Filters::new(&ctx.options.filters, &root)
 }
 
 /// Spawns the generator of the files or objects at the endpoint, where the

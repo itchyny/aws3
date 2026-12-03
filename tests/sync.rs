@@ -202,6 +202,35 @@ fn sync_filters_bracket_root() {
 }
 
 #[test]
+fn sync_filters_nested_prefixes() {
+    let env = Env::new();
+    env.bucket("bucket");
+    for (key, content) in [("x/a", "a"), ("x/y/z", "z"), ("x/y/y/z", "yz")] {
+        env.object("bucket", key, content);
+    }
+    // The source `x/y/z` is matched only against the source pattern `x/z`,
+    // not against the destination pattern `x/y/z`.
+    let result = env
+        .run(&[
+            "sync",
+            "s3://bucket/x/",
+            "s3://bucket/x/y/",
+            "--exclude",
+            "z",
+            "--dryrun",
+        ])
+        .success();
+    assert_eq!(
+        result.sorted_lines(),
+        [
+            "(dryrun) copy: s3://bucket/x/a to s3://bucket/x/y/a",
+            "(dryrun) copy: s3://bucket/x/y/y/z to s3://bucket/x/y/y/y/z",
+            "(dryrun) copy: s3://bucket/x/y/z to s3://bucket/x/y/y/z",
+        ]
+    );
+}
+
+#[test]
 fn sync_special_characters() {
     let env = Env::new();
     env.bucket("bucket");

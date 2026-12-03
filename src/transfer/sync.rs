@@ -74,11 +74,15 @@ pub async fn run(ctx: &Arc<Context>, submitter: &mut Submitter) {
     };
     let (src, dest, use_src_name) = paths::format_paths(&plan.src, &plan.dest, true);
     let (rev_src, rev_dest, rev_use_src_name) = paths::format_paths(&plan.dest, &plan.src, true);
-    let filters = create_filters(ctx);
-    let mut src_files = Stream::new(spawn_generator(ctx, &src, false, true), &filters, &src);
+    // The paths are filtered by the patterns joined to their own roots.
+    let (src_filters, dest_filters) = (
+        create_filters(ctx, &plan.src),
+        create_filters(ctx, &plan.dest),
+    );
+    let mut src_files = Stream::new(spawn_generator(ctx, &src, false, true), &src_filters, &src);
     let mut dest_files = Stream::new(
         spawn_generator(ctx, &rev_src, false, true),
-        &filters,
+        &dest_filters,
         &rev_src,
     );
     // The prefixes of the source and the destination may be nested in a

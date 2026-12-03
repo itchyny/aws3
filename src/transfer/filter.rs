@@ -3,44 +3,42 @@
 
 use crate::cli::Filter;
 
-/// The include and exclude filters, evaluated against the full source paths
-/// like the AWS CLI. Each pattern is joined to the source root and to the
-/// destination root, and later patterns take precedence over earlier ones.
+/// The include and exclude filters, evaluated against the full paths like the
+/// AWS CLI. Each pattern is joined to the root of the paths, and later
+/// patterns take precedence over earlier ones. The AWS CLI matches the paths
+/// against the patterns joined to both the source and the destination roots,
+/// which excludes the source objects under the nested destination prefix by
+/// the patterns of the destination.
 pub struct Filters {
-    patterns: Vec<(bool, String, String)>,
+    patterns: Vec<(bool, String)>,
 }
 
 impl Filters {
-    /// Creates the filters, where the roots are the local directories or the
+    /// Creates the filters, where the root is the local directory or the
     /// `bucket/prefix` of S3, with the separator of the paths.
-    pub fn new(filters: &[Filter], src_root: &str, dest_root: &str) -> Self {
+    pub fn new(filters: &[Filter], root: &str) -> Self {
         let patterns = filters
             .iter()
-            .map(|filter| {
-                let (include, pattern) = match filter {
-                    Filter::Include(pattern) => (true, pattern),
-                    Filter::Exclude(pattern) => (false, pattern),
-                };
-                (include, join(src_root, pattern), join(dest_root, pattern))
+            .map(|filter| match filter {
+                Filter::Include(pattern) => (true, join(root, pattern)),
+                Filter::Exclude(pattern) => (false, join(root, pattern)),
             })
             .collect();
         Self { patterns }
     }
 
-    /// Returns whether the source path is included, where the path is local
-    /// or `bucket/key` of S3.
+    /// Returns whether the path under the root is included, where the path is
+    /// local or `bucket/key` of S3.
     pub fn is_included(&self, path: &str, is_local: bool) -> bool {
         let mut included = true;
-        for (include, src_pattern, dest_pattern) in &self.patterns {
-            for pattern in [src_pattern, dest_pattern] {
-                let pattern = if is_local {
-                    pattern.replace('/', std::path::MAIN_SEPARATOR_STR)
-                } else {
-                    pattern.replace(std::path::MAIN_SEPARATOR, "/")
-                };
-                if fnmatch(path, &pattern) {
-                    included = *include;
-                }
+        for (include, pattern) in &self.patterns {
+            let pattern = if is_local {
+                pattern.replace('/', std::path::MAIN_SEPARATOR_STR)
+            } else {
+                pattern.replace(std::path::MAIN_SEPARATOR, "/")
+            };
+            if fnmatch(path, &pattern) {
+                included = *include;
             }
         }
         included
@@ -183,11 +181,10 @@ mod tests {
                 Filter::Include("*.json".into()),
             ],
             "/src",
-            "bucket/prefix",
         );
         assert!(filters.is_included("/src/sub/b.json", true));
         assert!(!filters.is_included("/src/a.txt", true));
-        let filters = Filters::new(&[Filter::Exclude("sub/*".into())], "bucket/rec", "/dest");
+        let filters = Filters::new(&[Filter::Exclude("sub/*".into())], "bucket/rec");
         assert!(filters.is_included("bucket/rec/a.txt", false));
         assert!(!filters.is_included("bucket/rec/sub/b.json", false));
     }
@@ -196,9 +193,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn filters_escaped_roots() {
-        let filters = Filters::new(&[Filter::Exclude("x".into())], "/src/[b]", "bucket/a*?/");
+        let filters = Filters::new(&[Filter::Exclude("x".into())], "/src/[b]");
         assert!(!filters.is_included("/src/[b]/x", true));
         assert!(filters.is_included("/src/b/x", true));
+        let filters = Filters::new(&[Filter::Exclude("x".into())], "bucket/a*?/");
         assert!(!filters.is_included("bucket/a*?/x", false));
         assert!(filters.is_included("bucket/abc/x", false));
     }

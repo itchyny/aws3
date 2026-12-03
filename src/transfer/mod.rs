@@ -180,7 +180,7 @@ async fn run_files(ctx: &Arc<Context>, submitter: &mut Submitter) {
     let options = &ctx.options;
     let plan = &ctx.plan;
     let (src, dest, use_src_name) = paths::format_paths(&plan.src, &plan.dest, options.dir_op);
-    let filters = create_filters(ctx);
+    let filters = create_filters(ctx, &plan.src);
     let operation = match plan.paths_type {
         PathsType::LocalS3 => Operation::Upload,
         PathsType::S3Local => Operation::Download,
