@@ -171,8 +171,13 @@ pub fn url_encode(value: &str, keep_slash: bool) -> String {
 
 /// Decodes the URL-encoded key of a listing in the same way as
 /// `urllib.parse.unquote_plus` of Python, which the AWS CLI uses. The keys are
-/// requested to be encoded since XML cannot contain some characters.
-pub fn url_decode(value: &str) -> String {
+/// requested to be encoded since XML cannot contain some characters, and are
+/// decoded only if the response is encoded, since some storages ignore the
+/// request, like `decode_list_object_v2` of botocore.
+pub fn url_decode(value: &str, encoded: bool) -> String {
+    if !encoded {
+        return value.to_owned();
+    }
     let hex = |byte: u8| (byte as char).to_digit(16).map(|digit| digit as u8);
     let mut bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -300,15 +305,16 @@ mod tests {
 
     #[test]
     fn decode() {
-        assert_eq!(url_decode("plain.txt"), "plain.txt");
-        assert_eq!(url_decode("a%2Bb+c.txt"), "a+b c.txt");
-        assert_eq!(url_decode("100%2525.txt"), "100%25.txt");
-        assert_eq!(url_decode("%C3%BCn%C3%AF.txt"), "ünï.txt");
-        assert_eq!(url_decode("ctrl%01char"), "ctrl\u{1}char");
-        assert_eq!(url_decode("dir%2Fsub%20dir%2F"), "dir/sub dir/");
-        assert_eq!(url_decode("bad%zz%4"), "bad%zz%4");
-        assert_eq!(url_decode("%"), "%");
-        assert_eq!(url_decode("%FF"), "\u{FFFD}");
+        assert_eq!(url_decode("plain.txt", true), "plain.txt");
+        assert_eq!(url_decode("a%2Bb+c.txt", true), "a+b c.txt");
+        assert_eq!(url_decode("100%2525.txt", true), "100%25.txt");
+        assert_eq!(url_decode("%C3%BCn%C3%AF.txt", true), "ünï.txt");
+        assert_eq!(url_decode("ctrl%01char", true), "ctrl\u{1}char");
+        assert_eq!(url_decode("dir%2Fsub%20dir%2F", true), "dir/sub dir/");
+        assert_eq!(url_decode("bad%zz%4", true), "bad%zz%4");
+        assert_eq!(url_decode("%", true), "%");
+        assert_eq!(url_decode("%FF", true), "\u{FFFD}");
+        assert_eq!(url_decode("a%2Bb+c.txt", false), "a%2Bb+c.txt");
     }
 
     #[test]

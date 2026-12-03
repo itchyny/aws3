@@ -129,8 +129,9 @@ impl Lister {
     }
 
     fn print_page(&mut self, output: &ListObjectsV2Output, use_basename: bool) -> io::Result<()> {
+        let encoded = output.encoding_type() == Some(&EncodingType::Url);
         for prefix in output.common_prefixes() {
-            let prefix = url_decode(prefix.prefix().unwrap_or_default());
+            let prefix = url_decode(prefix.prefix().unwrap_or_default(), encoded);
             let name = prefix.rsplit('/').nth(1).unwrap_or_default();
             writeln!(self.out, "{:>30} {name}/", "PRE")?;
             self.found = true;
@@ -139,7 +140,7 @@ impl Lister {
             let size = object.size().unwrap_or_default();
             self.total_size += size;
             self.total_objects += 1;
-            let key = url_decode(object.key().unwrap_or_default());
+            let key = url_decode(object.key().unwrap_or_default(), encoded);
             let name = if use_basename {
                 key.rsplit('/').next().unwrap_or_default()
             } else {

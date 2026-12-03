@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Env, Request, xml_response};
+use common::{Env, Request, unencoded_listing, xml_response};
 use md5::Digest;
 
 #[test]
@@ -49,6 +49,29 @@ fn rm_url_encoded_keys() {
         ]
     );
     assert_eq!(env.object_content("bucket", "a+b c.txt"), None);
+}
+
+#[test]
+fn rm_unencoded_keys() {
+    let env = Env::new();
+    env.bucket("bucket");
+    for key in ["100%41.txt", "a+b.txt", "a b.txt"] {
+        env.object("bucket", key, "x");
+    }
+    // The keys are not decoded if the storage ignores `encoding-type=url`,
+    // which would delete other objects.
+    env.intercept(|request| unencoded_listing(request, &["100%41.txt", "a+b.txt"]));
+    let result = env.run(&["rm", "s3://bucket/", "--recursive"]).success();
+    assert_eq!(
+        result.sorted_lines(),
+        [
+            "delete: s3://bucket/100%41.txt",
+            "delete: s3://bucket/a+b.txt"
+        ]
+    );
+    assert_eq!(env.object_content("bucket", "a+b.txt"), None);
+    assert_eq!(env.object_content("bucket", "100%41.txt"), None);
+    assert!(env.object_content("bucket", "a b.txt").is_some());
 }
 
 #[test]

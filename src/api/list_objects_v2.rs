@@ -104,7 +104,7 @@ fn decodes(args: &ListObjectsV2Args, output: &ListObjectsV2Output) -> bool {
 
 /// Returns the full response of a request without the pagination.
 fn response(output: &ListObjectsV2Output, decode: bool) -> Value {
-    let decode = |value: Option<&str>| value.map(|value| decoded(value, decode));
+    let decode = |value: Option<&str>| value.map(|value| url_decode(value, decode));
     let mut response = Response::default();
     response.str("RequestCharged", output.request_charged());
     response.bool("IsTruncated", output.is_truncated());
@@ -130,7 +130,7 @@ fn response(output: &ListObjectsV2Output, decode: bool) -> Value {
 /// are recorded from the first page.
 fn page(output: &ListObjectsV2Output, decode: bool) -> Page {
     let response = response(output, decode);
-    let decode = |value: Option<&str>| value.map(|value| decoded(value, decode));
+    let decode = |value: Option<&str>| value.map(|value| url_decode(value, decode));
     let next_token = if output.is_truncated() == Some(true) {
         let token = output
             .next_continuation_token()
@@ -158,16 +158,6 @@ fn page(output: &ListObjectsV2Output, decode: bool) -> Page {
             ("Prefix", optional(decode(output.prefix()))),
         ],
         next_token,
-    }
-}
-
-/// Decodes the value if the keys are encoded by the encoding type not
-/// specified by the user.
-pub(super) fn decoded(value: &str, decode: bool) -> String {
-    if decode {
-        url_decode(value)
-    } else {
-        value.to_owned()
     }
 }
 

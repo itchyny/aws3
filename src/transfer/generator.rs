@@ -299,7 +299,10 @@ impl Listing<'_> {
             return Ok(());
         };
         let output = result.map_err(|err| Error::sdk("ListObjectsV2", err).to_string())?;
-        if !self.send_objects(output.contents(), None, None).await
+        let encoded = output.encoding_type() == Some(&EncodingType::Url);
+        if !self
+            .send_objects(output.contents(), encoded, None, None)
+            .await
             || output.is_truncated() != Some(true)
         {
             return Ok(());
@@ -311,7 +314,7 @@ impl Listing<'_> {
         };
         // The ranges are between the adjacent bounds, where the last range
         // has no end.
-        let mut bounds = vec![url_decode(last)];
+        let mut bounds = vec![url_decode(last, encoded)];
         bounds.extend(self.split_points(&bounds[0]).await?);
         try_join_all(bounds.iter().enumerate().map(|(i, start)| {
             let end = bounds.get(i + 1).map(String::as_str);
@@ -333,7 +336,11 @@ impl Listing<'_> {
     {
         while let Some(result) = pages.next().await {
             let output = result.map_err(|err| Error::sdk("ListObjectsV2", err).to_string())?;
-            if !self.send_objects(output.contents(), start, end).await {
+            let encoded = output.encoding_type() == Some(&EncodingType::Url);
+            if !self
+                .send_objects(output.contents(), encoded, start, end)
+                .await
+            {
                 break;
             }
         }
@@ -356,11 +363,12 @@ impl Listing<'_> {
                 })
                 .await
                 .map_err(|err| Error::sdk("ListObjectsV2", err).to_string())?;
+            let encoded = output.encoding_type() == Some(&EncodingType::Url);
             let mut prefixes: Vec<_> = output
                 .common_prefixes()
                 .iter()
                 .filter_map(|prefix| prefix.prefix())
-                .map(url_decode)
+                .map(|prefix| url_decode(prefix, encoded))
                 .filter(|prefix| prefix.as_str() > after)
                 .collect();
             if prefixes.len() >= 2 {
@@ -393,11 +401,12 @@ impl Listing<'_> {
     async fn send_objects(
         &self,
         objects: &[Object],
+        encoded: bool,
         start: Option<&str>,
         end: Option<&str>,
     ) -> bool {
         for object in objects {
-            let key = url_decode(object.key().unwrap_or_default());
+            let key = url_decode(object.key().unwrap_or_default(), encoded);
             if start.is_some_and(|start| key.as_str() <= start) {
                 continue;
             }

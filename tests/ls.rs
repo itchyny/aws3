@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::Env;
+use common::{Env, unencoded_listing};
 
 #[test]
 fn ls_buckets() {
@@ -79,6 +79,17 @@ fn ls_url_encoded_keys() {
         .run(&["ls", "s3://bucket/dir/sub dir/", "--recursive"])
         .success();
     assert!(result.lines()[0].ends_with(" dir/sub dir/x.txt"));
+}
+
+#[test]
+fn ls_unencoded_keys() {
+    let env = Env::new();
+    env.bucket("bucket");
+    // The keys are not decoded if the storage ignores `encoding-type=url`.
+    env.intercept(|request| unencoded_listing(request, &["100%41.txt", "a+b.txt"]));
+    let result = env.run(&["ls", "s3://bucket/"]).success();
+    let names: Vec<_> = result.lines().iter().map(|line| &line[31..]).collect();
+    assert_eq!(names, ["100%41.txt", "a+b.txt"]);
 }
 
 #[test]

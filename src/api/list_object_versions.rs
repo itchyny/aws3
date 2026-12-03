@@ -8,12 +8,13 @@ use aws_sdk_s3::types::{
 
 use super::args::parse_int;
 use super::list_objects_v2::{
-    checksum_algorithms, common_prefixes, decoded, owner_value, restore_status_value,
+    checksum_algorithms, common_prefixes, owner_value, restore_status_value,
 };
 use super::paginate::{Page, Paginator, Token};
 use super::response::{Response, Responses};
 use crate::cli::{GlobalArgs, ListObjectVersionsArgs};
 use crate::error::Error;
+use crate::path::url_decode;
 use crate::redirect::Redirector;
 use crate::value::Value;
 
@@ -100,7 +101,7 @@ fn decodes(args: &ListObjectVersionsArgs, output: &ListObjectVersionsOutput) -> 
 
 /// Returns the full response of a request without the pagination.
 fn response(output: &ListObjectVersionsOutput, decode: bool) -> Value {
-    let decode = |value: Option<&str>| value.map(|value| decoded(value, decode));
+    let decode = |value: Option<&str>| value.map(|value| url_decode(value, decode));
     let mut response = Response::default();
     response.str("RequestCharged", output.request_charged());
     response.bool("IsTruncated", output.is_truncated());
@@ -129,7 +130,7 @@ fn response(output: &ListObjectVersionsOutput, decode: bool) -> Value {
 /// are recorded from the first page.
 fn page(output: &ListObjectVersionsOutput, decode: bool) -> Page {
     let response = response(output, decode);
-    let decode = |value: Option<&str>| value.map(|value| decoded(value, decode));
+    let decode = |value: Option<&str>| value.map(|value| url_decode(value, decode));
     let next_token = if output.is_truncated() == Some(true) {
         vec![
             decode(output.next_key_marker()).filter(|marker| !marker.is_empty()),

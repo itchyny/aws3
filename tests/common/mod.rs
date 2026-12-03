@@ -516,6 +516,32 @@ pub fn xml_response(status: u16, body: &str) -> http::Response<s3s::Body> {
         .unwrap()
 }
 
+/// Returns the response of listing the objects of the keys as they are,
+/// without `EncodingType`, like a storage that ignores `encoding-type=url`.
+pub fn unencoded_listing(request: &Request, keys: &[&str]) -> Option<http::Response<s3s::Body>> {
+    if request.method != http::Method::GET || !request.has_query("list-type") {
+        return None;
+    }
+    let contents: String = keys
+        .iter()
+        .map(|key| {
+            format!(
+                "<Contents><Key>{key}</Key><LastModified>2026-01-01T00:00:00.000Z</LastModified>\
+                 <ETag>\"x\"</ETag><Size>1</Size><StorageClass>STANDARD</StorageClass></Contents>"
+            )
+        })
+        .collect();
+    Some(xml_response(
+        200,
+        &format!(
+            "<ListBucketResult><Name>{}</Name><Prefix></Prefix><KeyCount>{}</KeyCount>\
+             <MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>",
+            request.bucket(),
+            keys.len()
+        ),
+    ))
+}
+
 /// Returns the response of S3 to the request to the bucket in another region.
 fn redirect_response(request: &Request, region: &str) -> http::Response<s3s::Body> {
     let body = if request.method == http::Method::HEAD {
