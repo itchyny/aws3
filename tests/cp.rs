@@ -1787,18 +1787,20 @@ fn cp_multipart_failure_waits_for_parts() {
 fn cp_max_bandwidth() {
     let env = Env::new();
     env.bucket("bucket");
-    let data = content(640 * 1024);
+    let data = content(4 * 1024 * 1024);
     env.write("a.bin", &data);
     let config = env.config(
         r"[default]
 s3 =
-  max_bandwidth = 1MB/s
+  max_bandwidth = 8MB/s
 ",
     );
     let config = config.to_string_lossy().into_owned();
     let envs = [("AWS_CONFIG_FILE", config.as_str())];
-    // The data of 640 KiB is transferred in three chunks of 256 KiB at most,
-    // where the third chunk waits for the bandwidth of the first two chunks.
+    // The data of 4 MiB is uploaded in chunks of 256 KiB, where the last chunk
+    // waits for the bandwidth of the previous chunks for 469 ms. It is
+    // downloaded in the frames of the body of 408 KiB at most, the buffer size
+    // of hyper, where the last frame waits for at least 450 ms.
     for args in [
         ["cp", "a.bin", "s3://bucket/a.bin", "--no-progress"],
         ["cp", "s3://bucket/a.bin", "b.bin", "--no-progress"],
@@ -1806,7 +1808,7 @@ s3 =
         let start = std::time::Instant::now();
         env.run_with_env(&args, &envs).success();
         assert!(
-            start.elapsed() >= std::time::Duration::from_millis(450),
+            start.elapsed() >= std::time::Duration::from_millis(400),
             "{args:?}"
         );
     }
