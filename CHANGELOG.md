@@ -1,4 +1,24 @@
 # Changelog
+## [v0.5.1](https://github.com/itchyny/aws3/compare/v0.5.0..v0.5.1) (2026-12-06)
+* decode the keys listed on `ls`, `cp`, `mv`, `rm`, and `sync` only when the response is
+  URL-encoded, so that the storages ignoring the encoding type do not get other objects
+  transferred or deleted, e.g. `a b` for the listed key `a+b`
+* escape `*`, `?`, and `[` of the source and the destination paths joined to the patterns of
+  `--exclude` and `--include` options, so that the filters match the files under the
+  directories like `[b]`, which were deleted or uploaded on `sync` despite the filters
+* match the paths only against the patterns of `--exclude` and `--include` options joined to
+  their own source or destination paths, so that the objects under the destination nested
+  in the source are not filtered out by the patterns joined to the destination
+* forward the requests of HTTP through the proxies with `--no-verify-ssl` option instead of
+  tunneling them by `CONNECT`, which the proxies may allow only to the ports of HTTPS
+* retry the connections reset or closed before the responses with `--no-verify-ssl` option,
+  as without the option
+* report the connect and the read timeouts as `Connect timeout on endpoint URL` and `Read
+  timeout on endpoint URL` instead of the failures to connect
+* report the connections closed before the responses as `Connection was closed before we
+  received a valid response`, or as the failure to connect to the proxy for the requests
+  of HTTP forwarded by it
+
 ## [v0.5.0](https://github.com/itchyny/aws3/compare/v0.4.0..v0.5.0) (2026-12-01)
 * delete objects in batches of `DeleteObjects` on `rm` with `--recursive` option and `sync`
   with `--delete` option, up to four batches at once, which makes the deletions of many
