@@ -123,7 +123,7 @@ jobs:
         run: |
           gh cache list --ref "$GITHUB_REF" --limit 100 --json id,key,createdAt \
             --jq 'group_by(.key | split("-")[:-2]) | map(sort_by(.createdAt)[:-1][].id)[]' |
-            xargs -r -n 1 gh cache delete
+            xargs -r -t -n 1 gh cache delete
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
