@@ -442,6 +442,9 @@ fn text_length(text: &str) -> usize {
     text.chars()
         .map(|ch| {
             let code = ch as u32;
+            if code < WIDE_RANGES[0].0 {
+                return 1;
+            }
             let index = WIDE_RANGES.partition_point(|&(_, end)| end < code);
             let wide = WIDE_RANGES
                 .get(index)
