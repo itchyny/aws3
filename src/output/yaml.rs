@@ -501,6 +501,38 @@ mod tests {
     }
 
     #[test]
+    fn dump_folded_plain_scalars() {
+        // The expected outputs are of the YAML dumper of the AWS CLI.
+        let words = |count| format!("{}end", "word ".repeat(count));
+        assert_eq!(
+            yaml(&format!(r#"{{"k": "{}"}}"#, words(20))),
+            format!(
+                "k: {}\n  word word word word end\n",
+                "word ".repeat(16).trim_end()
+            )
+        );
+        assert_eq!(
+            yaml(&format!(
+                r#"{{"m": {{"n": ["{} b c  d e"]}}}}"#,
+                "a".repeat(70)
+            )),
+            format!("m:\n  n:\n  - {} b c  d\n    e\n", "a".repeat(70))
+        );
+        assert_eq!(
+            yaml(&format!(r#"{{"k": "{} y"}}"#, "x".repeat(90))),
+            format!("k: {}\n  y\n", "x".repeat(90))
+        );
+        assert_eq!(
+            yaml(&format!(r#"{{"{}": "v"}}"#, words(30))),
+            format!(
+                "? {}\n  {} end\n: v\n",
+                "word ".repeat(16).trim_end(),
+                "word ".repeat(14).trim_end()
+            )
+        );
+    }
+
+    #[test]
     fn dump_keys() {
         let long = "k".repeat(130);
         assert_eq!(
