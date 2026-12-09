@@ -409,7 +409,7 @@ fn analyze(value: &str) -> Analysis {
 /// Returns whether the plain scalar is resolved to a type other than string by
 /// the resolver of YAML 1.2 of ruamel.yaml, which needs to be quoted. The
 /// empty string is resolved to null. The resolvers are looked up by the first
-/// character, where no resolver starts with an underscore.
+/// character, so the other strings skip the patterns.
 fn is_implicit_non_string(value: &str) -> bool {
     static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         [
@@ -425,7 +425,11 @@ fn is_implicit_non_string(value: &str) -> bool {
         .map(|pattern| Regex::new(pattern).expect("valid pattern"))
         .collect()
     });
-    !value.starts_with('_') && PATTERNS.iter().any(|pattern| pattern.is_match(value))
+    value
+        .chars()
+        .next()
+        .is_none_or(|ch| "-+.0123456789<=FNTfnt~".contains(ch))
+        && PATTERNS.iter().any(|pattern| pattern.is_match(value))
 }
 
 #[cfg(test)]
