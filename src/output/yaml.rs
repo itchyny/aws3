@@ -183,6 +183,12 @@ impl Emitter {
         if !self.whitespace {
             self.write(" ");
         }
+        if !allow_breaks || self.column + value.chars().count() <= BEST_WIDTH {
+            self.write(value);
+            self.whitespace = false;
+            self.indention = false;
+            return;
+        }
         let chars: Vec<char> = value.chars().collect();
         let mut spaces = false;
         for (index, &ch) in chars.iter().enumerate() {
@@ -339,7 +345,7 @@ fn is_printable(ch: char) -> bool {
 }
 
 fn analyze(value: &str) -> Analysis {
-    let chars: Vec<char> = value.chars().collect();
+    let mut chars = value.chars().enumerate().peekable();
     let mut block_indicators = false;
     let (mut line_breaks, mut special_characters) = (false, false);
     let (mut leading_space, mut leading_break) = (false, false);
@@ -350,8 +356,9 @@ fn analyze(value: &str) -> Analysis {
         block_indicators = true;
     }
     let mut preceded_by_whitespace = true;
-    for (index, &ch) in chars.iter().enumerate() {
-        let followed_by_whitespace = is_blank_or_end(chars.get(index + 1).copied());
+    while let Some((index, ch)) = chars.next() {
+        let next = chars.peek().map(|&(_, ch)| ch);
+        let followed_by_whitespace = is_blank_or_end(next);
         if index == 0 {
             block_indicators |= "#,[]{}&*!|>'\"%@`".contains(ch)
                 || (matches!(ch, '?' | ':' | '-') && followed_by_whitespace);
@@ -367,13 +374,13 @@ fn analyze(value: &str) -> Analysis {
         }
         if ch == ' ' {
             leading_space |= index == 0;
-            trailing_space |= index == chars.len() - 1;
+            trailing_space |= next.is_none();
             break_space |= previous_break;
             previous_space = true;
             previous_break = false;
         } else if is_break(ch) {
             leading_break |= index == 0;
-            trailing_break |= index == chars.len() - 1;
+            trailing_break |= next.is_none();
             space_break |= previous_space;
             previous_space = false;
             previous_break = true;
