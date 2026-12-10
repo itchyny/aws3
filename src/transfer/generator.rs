@@ -2,7 +2,7 @@
 //! `FileGenerator` of the AWS CLI.
 
 use std::fs;
-use std::path::{MAIN_SEPARATOR as SEP, Path};
+use std::path::MAIN_SEPARATOR as SEP;
 use std::time::SystemTime;
 
 use aws_sdk_s3::Client;
@@ -72,13 +72,28 @@ pub fn skip_warning(path: &str, message: &str) -> String {
 /// Lists the local file, or the files under the directory recursively in
 /// the order of the keys of S3, which blocks the current thread.
 pub fn list_local(path: &str, dir_op: bool, follow_symlinks: bool, tx: &Sender<Item>) {
-    if should_ignore(path, follow_symlinks, tx) {
+    let trimmed = path
+        .strip_suffix(SEP)
+        .filter(|path| !path.is_empty())
+        .unwrap_or(path);
+    if !follow_symlinks && fs::symlink_metadata(trimmed).is_ok_and(|metadata| metadata.is_symlink())
+    {
         return;
     }
-    if !dir_op {
-        send_file_stat(path, tx);
+    let Some(metadata) = checked_metadata(path, tx) else {
         return;
+    };
+    if dir_op {
+        list_dir(path, follow_symlinks, tx);
+    } else {
+        send_file_stat(path, &metadata, tx);
     }
+}
+
+/// Lists the files under the directory recursively, where the entries are
+/// checked with one call of `stat`, and the type of the entry tells whether
+/// it is a symbolic link.
+fn list_dir(path: &str, follow_symlinks: bool, tx: &Sender<Item>) {
     let dir = path.trim_end_matches(SEP);
     let Ok(entries) = fs::read_dir(if dir.is_empty() { path } else { dir }) else {
         return;
@@ -95,68 +110,55 @@ pub fn list_local(path: &str, dir_op: bool, follow_symlinks: bool, tx: &Sender<I
             let _ = tx.blocking_send(Item::Warning(skip_warning(&format!("{name:?}"), &message)));
             continue;
         };
-        let file_path = format!("{dir}{SEP}{name}");
-        if should_ignore(&file_path, follow_symlinks, tx) {
+        if !follow_symlinks
+            && entry
+                .file_type()
+                .is_ok_and(|file_type| file_type.is_symlink())
+        {
             continue;
         }
-        let is_dir = Path::new(&file_path).is_dir();
-        names.push((format!("{name}{}", if is_dir { "/" } else { "" }), is_dir));
+        let file_path = format!("{dir}{SEP}{name}");
+        let Some(metadata) = checked_metadata(&file_path, tx) else {
+            continue;
+        };
+        let suffix = if metadata.is_dir() { "/" } else { "" };
+        names.push((format!("{name}{suffix}"), metadata));
     }
     // Directories are sorted with the trailing separators like S3 keys.
     names.sort_by(|(a, _), (b, _)| a.cmp(b));
-    for (name, is_dir) in names {
+    for (name, metadata) in names {
         let file_path = format!("{dir}{SEP}{}", name.trim_end_matches('/'));
-        if is_dir {
-            list_local(&format!("{file_path}{SEP}"), true, follow_symlinks, tx);
+        if metadata.is_dir() {
+            list_dir(&format!("{file_path}{SEP}"), follow_symlinks, tx);
         } else {
-            send_file_stat(&file_path, tx);
+            send_file_stat(&file_path, &metadata, tx);
         }
     }
 }
 
-fn send_file_stat(path: &str, tx: &Sender<Item>) {
-    match fs::metadata(path) {
-        Ok(metadata) => {
-            let stat = FileStat {
-                path: path.to_owned(),
-                size: Some(metadata.len()),
-                last_modified: Some(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
-                object: None,
-            };
-            let _ = tx.blocking_send(Item::File(stat));
-        }
-        Err(_) => {
-            let _ = tx.blocking_send(Item::Warning(skip_warning(path, "File does not exist.")));
-        }
-    }
-}
-
-/// Returns whether the file is ignored, i.e. a symbolic link not to be
-/// followed, or a file which triggers a warning.
-fn should_ignore(path: &str, follow_symlinks: bool, tx: &Sender<Item>) -> bool {
-    let trimmed = path
-        .strip_suffix(SEP)
-        .filter(|path| !path.is_empty())
-        .unwrap_or(path);
-    if !follow_symlinks && fs::symlink_metadata(trimmed).is_ok_and(|metadata| metadata.is_symlink())
-    {
-        return true;
-    }
-    let warning = match fs::metadata(path) {
-        Err(_) => Some("File does not exist."),
-        Ok(metadata) if is_special_file(&metadata) => {
-            Some("File is character special device, block special device, FIFO, or socket.")
-        }
-        Ok(metadata) if !is_readable(path, metadata.is_dir()) => {
-            Some("File/Directory is not readable.")
-        }
-        Ok(_) => None,
+fn send_file_stat(path: &str, metadata: &fs::Metadata, tx: &Sender<Item>) {
+    let stat = FileStat {
+        path: path.to_owned(),
+        size: Some(metadata.len()),
+        last_modified: Some(metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+        object: None,
     };
-    if let Some(message) = warning {
-        let _ = tx.blocking_send(Item::Warning(skip_warning(path, message)));
-        return true;
-    }
-    false
+    let _ = tx.blocking_send(Item::File(stat));
+}
+
+/// Returns the metadata of the file following the symbolic links, or `None`
+/// with a warning if the file does not exist, is special, or is not readable.
+fn checked_metadata(path: &str, tx: &Sender<Item>) -> Option<fs::Metadata> {
+    let warning = match fs::metadata(path) {
+        Err(_) => "File does not exist.",
+        Ok(metadata) if is_special_file(&metadata) => {
+            "File is character special device, block special device, FIFO, or socket."
+        }
+        Ok(metadata) if !is_readable(path, metadata.is_dir()) => "File/Directory is not readable.",
+        Ok(metadata) => return Some(metadata),
+    };
+    let _ = tx.blocking_send(Item::Warning(skip_warning(path, warning)));
+    None
 }
 
 #[cfg(unix)]
