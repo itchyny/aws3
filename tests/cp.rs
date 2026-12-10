@@ -1305,23 +1305,28 @@ fn cp_warnings() {
 #[test]
 fn cp_skipped_files() {
     use std::os::unix::fs::PermissionsExt;
-    // The unreadable files are readable by root.
-    if unsafe { libc::geteuid() } == 0 {
-        return;
-    }
     let env = Env::new();
     env.bucket("bucket");
     env.write("src/a.txt", "a");
     env.write("src/dir/b.txt", "b");
     env.write("src/unreadable.txt", "u");
     env.write("src/locked/c.txt", "c");
-    let fifo = std::ffi::CString::new(env.path("src/fifo").to_str().unwrap()).unwrap();
-    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let status = std::process::Command::new("mkfifo")
+        .arg(env.path("src/fifo"))
+        .status()
+        .unwrap();
+    assert!(status.success());
     let chmod = |path: &str, mode: u32| {
         std::fs::set_permissions(env.path(path), std::fs::Permissions::from_mode(mode)).unwrap();
     };
     chmod("src/unreadable.txt", 0o000);
     chmod("src/locked", 0o000);
+    // The unreadable files are readable by root.
+    if std::fs::File::open(env.path("src/unreadable.txt")).is_ok() {
+        chmod("src/unreadable.txt", 0o644);
+        chmod("src/locked", 0o755);
+        return;
+    }
     let result = env.run(&["cp", "src", "s3://bucket/", "--recursive", "--no-progress"]);
     // The permissions are restored before the assertions to remove the files.
     chmod("src/unreadable.txt", 0o644);
