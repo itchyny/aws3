@@ -154,7 +154,7 @@ fn checked_metadata(path: &str, tx: &Sender<Item>) -> Option<fs::Metadata> {
         Ok(metadata) if is_special_file(&metadata) => {
             "File is character special device, block special device, FIFO, or socket."
         }
-        Ok(metadata) if !is_readable(path, metadata.is_dir()) => "File/Directory is not readable.",
+        Ok(metadata) if !is_readable(path, &metadata) => "File/Directory is not readable.",
         Ok(metadata) => return Some(metadata),
     };
     let _ = tx.blocking_send(Item::Warning(skip_warning(path, warning)));
@@ -176,8 +176,15 @@ fn is_special_file(_: &fs::Metadata) -> bool {
     false
 }
 
-fn is_readable(path: &str, is_dir: bool) -> bool {
-    if is_dir {
+/// Returns whether the file or the directory is readable, by the permission
+/// bits if they grant reading to everyone, which avoids opening every file,
+/// and by opening it otherwise.
+fn is_readable(path: &str, metadata: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o444 == 0o444 {
+        return true;
+    }
+    if metadata.is_dir() {
         fs::read_dir(path).is_ok()
     } else {
         fs::File::open(path).is_ok()
