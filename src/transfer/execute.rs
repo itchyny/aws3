@@ -300,7 +300,24 @@ async fn execute(ctx: &Arc<Context>, id: TransferId, task: &Task) -> Result<Outc
                 (upload::upload_stdin(ctx, id, bucket, key).await?, None)
             } else {
                 (
-                    upload::upload_file(ctx, id, &task.src, bucket, key).await?,
+                    // The listing trusts the permission bits, so the file
+                    // denied by an access control list fails to be read, which
+                    // is skipped with the same warning as the listing, checked
+                    // on the failure.
+                    upload::upload_file(ctx, id, &task.src, bucket, key)
+                        .await
+                        .or_else(|err| match std::fs::File::open(&task.src) {
+                            Err(open_err)
+                                if open_err.kind() == std::io::ErrorKind::PermissionDenied =>
+                            {
+                                ctx.warning(&skip_warning(
+                                    &task.src,
+                                    "File/Directory is not readable.",
+                                ));
+                                Ok(Outcome::Skipped)
+                            }
+                            _ => Err(err),
+                        })?,
                     None,
                 )
             }
