@@ -1302,6 +1302,63 @@ fn cp_warnings() {
     assert_eq!(result.lines(), ["upload: src/a.txt to s3://bucket/x/a.txt"]);
 }
 
+#[test]
+fn cp_skipped_files() {
+    use std::os::unix::fs::PermissionsExt;
+    // The unreadable files are readable by root.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let env = Env::new();
+    env.bucket("bucket");
+    env.write("src/a.txt", "a");
+    env.write("src/dir/b.txt", "b");
+    env.write("src/unreadable.txt", "u");
+    env.write("src/locked/c.txt", "c");
+    let fifo = std::ffi::CString::new(env.path("src/fifo").to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+    let chmod = |path: &str, mode: u32| {
+        std::fs::set_permissions(env.path(path), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod("src/unreadable.txt", 0o000);
+    chmod("src/locked", 0o000);
+    let result = env.run(&["cp", "src", "s3://bucket/", "--recursive", "--no-progress"]);
+    // The permissions are restored before the assertions to remove the files.
+    chmod("src/unreadable.txt", 0o644);
+    chmod("src/locked", 0o755);
+    assert_eq!(result.code, 2);
+    assert_eq!(
+        result.sorted_lines(),
+        [
+            "upload: src/a.txt to s3://bucket/a.txt",
+            "upload: src/dir/b.txt to s3://bucket/dir/b.txt",
+        ]
+    );
+    let src = std::fs::canonicalize(env.work()).unwrap().join("src");
+    let mut expected: Vec<String> = [
+        (
+            "fifo",
+            "File is character special device, block special device, FIFO, or socket.",
+        ),
+        ("locked", "File/Directory is not readable."),
+        ("unreadable.txt", "File/Directory is not readable."),
+    ]
+    .iter()
+    .map(|(name, message)| {
+        format!(
+            "warning: Skipping file {}. {message}",
+            src.join(name).display()
+        )
+        .replace("/private/var/", "/var/")
+    })
+    .collect();
+    expected.sort();
+    let stderr = result.stderr.replace("/private/var/", "/var/");
+    let mut warnings: Vec<&str> = stderr.lines().collect();
+    warnings.sort();
+    assert_eq!(warnings, expected);
+}
+
 /// Returns the response of ListObjectsV2 of the keys and the storage classes,
 /// whose objects contain a byte.
 fn list_response(keys: &[(&str, &str)]) -> http::Response<s3s::Body> {
