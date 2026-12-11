@@ -110,18 +110,18 @@ impl MultiTable {
         let (headers, more) = group_scalar_keys(pairs);
         if let [header] = headers.as_slice() {
             let value = get(pairs, header).map(python_str).unwrap_or_default();
-            self.add_row(vec![header.clone(), value])?;
+            self.add_row(vec![(*header).to_owned(), value])?;
         } else if !headers.is_empty() {
             let row = headers
                 .iter()
                 .map(|header| get(pairs, header).map(python_str).unwrap_or_default())
                 .collect();
-            self.add_row_header(headers);
+            self.add_row_header(headers.iter().map(|&header| header.to_owned()).collect());
             self.add_row(row)?;
         }
         for key in more {
-            if let Some(value) = get(pairs, &key) {
-                self.build(Some(&key), value, indent_level + 1)?;
+            if let Some(value) = get(pairs, key) {
+                self.build(Some(key), value, indent_level + 1)?;
             }
         }
         Ok(())
@@ -149,21 +149,22 @@ impl MultiTable {
         headers.dedup();
         more.sort();
         more.dedup();
-        self.add_row_header(headers.clone());
+        let header_row: Vec<String> = headers.iter().map(|&header| header.to_owned()).collect();
+        self.add_row_header(header_row.clone());
         for (i, value) in values.iter().enumerate() {
             let Value::Map(pairs) = value else {
                 continue;
             };
             if i > 0 && !more.is_empty() {
                 self.new_section(title.unwrap_or_default(), indent_level);
-                self.add_row_header(headers.clone());
+                self.add_row_header(header_row.clone());
             }
             let row = headers
                 .iter()
                 .map(|header| get(pairs, header).map(python_str).unwrap_or_default())
                 .collect();
             self.add_row(row)?;
-            for key in &more {
+            for &key in &more {
                 if let Some(value) = get(pairs, key) {
                     self.build(Some(key), value, indent_level + 1)?;
                 }
@@ -319,36 +320,42 @@ impl Section {
         };
         let max_width = max_width - 2 * self.indent_level;
         if !self.title.is_empty() {
-            write_line(&center_text(&self.title, max_width, "|", "|"));
+            let mut line = String::new();
+            center_text(&mut line, &self.title, max_width, "|", "|");
+            write_line(&line);
             if self.headers.is_empty() && self.rows.is_empty() {
                 write_line(&format!("+{}+", "-".repeat(max_width.saturating_sub(2))));
             }
         }
+        if self.headers.is_empty() && self.rows.is_empty() {
+            return;
+        }
+        let widths = self.column_widths(4, Some(max_width));
+        let line_break = line_break(&widths);
         if !self.headers.is_empty() {
-            let widths = self.column_widths(4, Some(max_width));
             let mut line = String::new();
             for (i, (width, header)) in widths.iter().zip(&self.headers).enumerate() {
                 let left_edge = if i == 0 { "|" } else { "" };
-                line += &center_text(header, *width, left_edge, "|");
+                center_text(&mut line, header, *width, left_edge, "|");
             }
-            write_line(&line_break(&widths));
+            write_line(&line_break);
             write_line(&line);
         }
         if !self.rows.is_empty() {
-            let widths = self.column_widths(4, Some(max_width));
             if widths.is_empty() {
                 return;
             }
-            write_line(&line_break(&widths));
+            write_line(&line_break);
+            let mut line = String::new();
             for row in &self.rows {
-                let mut line = String::new();
+                line.clear();
                 for (i, (width, element)) in widths.iter().zip(row).enumerate() {
                     let left_edge = if i == 0 { "|" } else { "" };
-                    line += &align_left(element, *width, left_edge, "|", colored);
+                    align_left(&mut line, element, *width, left_edge, "|", colored);
                 }
                 write_line(&line);
             }
-            write_line(&line_break(&widths));
+            write_line(&line_break);
         }
     }
 }
@@ -374,13 +381,13 @@ fn is_false(value: &Value) -> bool {
 }
 
 /// Returns the sorted keys of the scalars and of the others.
-fn group_scalar_keys(pairs: &[(String, Value)]) -> (Vec<String>, Vec<String>) {
-    let (mut headers, mut more): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+fn group_scalar_keys(pairs: &[(String, Value)]) -> (Vec<&str>, Vec<&str>) {
+    let (mut headers, mut more) = (Vec::new(), Vec::new());
     for (key, value) in pairs {
         if !value.is_container() {
-            headers.push(key.clone());
+            headers.push(key.as_str());
         } else {
-            more.push(key.clone());
+            more.push(key.as_str());
         }
     }
     headers.sort();
@@ -400,40 +407,42 @@ fn line_break(widths: &[usize]) -> String {
     line
 }
 
-fn center_text(text: &str, length: usize, left_edge: &str, right_edge: &str) -> String {
+fn center_text(buf: &mut String, text: &str, length: usize, left_edge: &str, right_edge: &str) {
     let text_length = text_length(text) as i64;
     let char_start = length as i64 / 2 - text_length / 2 - 1;
     let so_far = left_edge.len() as i64 + char_start + text_length;
     let right = length as i64 - right_edge.len() as i64 - so_far;
-    format!(
-        "{left_edge}{}{text}{}{right_edge}",
-        " ".repeat(char_start.max(0) as usize),
-        " ".repeat(right.max(0) as usize)
-    )
+    buf.push_str(left_edge);
+    buf.extend(std::iter::repeat_n(' ', char_start.max(0) as usize));
+    buf.push_str(text);
+    buf.extend(std::iter::repeat_n(' ', right.max(0) as usize));
+    buf.push_str(right_edge);
 }
 
 fn align_left(
+    buf: &mut String,
     text: &str,
     length: usize,
     left_edge: &str,
     right_edge: &str,
     colored: bool,
-) -> String {
+) {
     let text_length = text_length(text);
     let computed = text_length + 2 + left_edge.len() + right_edge.len();
     let padding = if length >= computed { 2 } else { 0 };
     let right = length.saturating_sub(left_edge.len() + padding + text_length + right_edge.len());
+    buf.push_str(left_edge);
+    buf.extend(std::iter::repeat_n(' ', padding));
     // The colors of the row elements of `ColorizedStyler` of the AWS CLI.
-    let text = if colored {
-        format!("\x1b[1m\x1b[34m{text}\x1b[0m")
+    if colored {
+        buf.push_str("\x1b[1m\x1b[34m");
+        buf.push_str(text);
+        buf.push_str("\x1b[0m");
     } else {
-        text.to_owned()
-    };
-    format!(
-        "{left_edge}{}{text}{}{right_edge}",
-        " ".repeat(padding),
-        " ".repeat(right)
-    )
+        buf.push_str(text);
+    }
+    buf.extend(std::iter::repeat_n(' ', right));
+    buf.push_str(right_edge);
 }
 
 /// Returns the width of the text, where the wide, fullwidth and ambiguous
