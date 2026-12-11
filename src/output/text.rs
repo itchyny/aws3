@@ -2,8 +2,6 @@
 //! CLI, which writes the scalars separated by tabs, where the nested values
 //! are written on the following lines with the upper-cased keys.
 
-use std::fmt::Write;
-
 use crate::value::{Value, get, python_str};
 
 /// Formats the value, which fails on the lists of the maps and the other
@@ -18,7 +16,7 @@ fn format_value(
     value: &Value,
     buf: &mut String,
     identifier: Option<&str>,
-    keys: Option<&[String]>,
+    keys: Option<&[&str]>,
 ) -> Result<(), String> {
     match value {
         Value::Map(pairs) => format_map(pairs, buf, identifier, keys)?,
@@ -58,7 +56,10 @@ fn format_scalars(values: &[&Value], buf: &mut String, identifier: Option<&str>)
     match identifier {
         Some(identifier) => {
             for value in values {
-                let _ = writeln!(buf, "{}\t{}", identifier.to_uppercase(), python_str(value));
+                buf.push_str(identifier);
+                buf.push('\t');
+                buf.push_str(&python_str(value));
+                buf.push('\n');
             }
         }
         None => {
@@ -75,50 +76,52 @@ fn format_map(
     pairs: &[(String, Value)],
     buf: &mut String,
     identifier: Option<&str>,
-    keys: Option<&[String]>,
+    keys: Option<&[&str]>,
 ) -> Result<(), String> {
-    let mut sorted: Vec<&(String, Value)> = pairs.iter().collect();
-    sorted.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let (mut scalars, nested): (Vec<String>, Vec<(&str, &Value)>) = match keys {
+    let mut nested: Vec<(&str, &Value)> = pairs
+        .iter()
+        .filter(|(key, value)| match keys {
+            None => value.is_container(),
+            Some(keys) => !keys.contains(&key.as_str()),
+        })
+        .map(|(key, value)| (key.as_str(), value))
+        .collect();
+    nested.sort_by_key(|(key, _)| *key);
+    let scalars: Vec<Option<&Value>> = match keys {
         None => {
-            let (scalars, nested): (Vec<_>, Vec<_>) = sorted
-                .into_iter()
-                .partition(|(_, value)| !value.is_container());
-            (
-                scalars.iter().map(|(_, value)| python_str(value)).collect(),
-                nested
-                    .iter()
-                    .map(|(key, value)| (key.as_str(), value))
-                    .collect(),
-            )
+            let mut scalars: Vec<_> = pairs
+                .iter()
+                .filter(|(_, value)| !value.is_container())
+                .collect();
+            scalars.sort_by(|(left, _), (right, _)| left.cmp(right));
+            scalars.into_iter().map(|(_, value)| Some(value)).collect()
         }
-        Some(keys) => (
-            keys.iter()
-                .map(|key| get(pairs, key).map(python_str).unwrap_or_default())
-                .collect(),
-            sorted
-                .into_iter()
-                .filter(|(key, _)| !keys.contains(key))
-                .map(|(key, value)| (key.as_str(), value))
-                .collect(),
-        ),
+        Some(keys) => keys.iter().map(|key| get(pairs, key)).collect(),
     };
     if !scalars.is_empty() {
         if let Some(identifier) = identifier {
-            scalars.insert(0, identifier.to_uppercase());
+            buf.push_str(identifier);
+            buf.push('\t');
         }
-        buf.push_str(&scalars.join("\t"));
+        for (i, value) in scalars.into_iter().enumerate() {
+            if i > 0 {
+                buf.push('\t');
+            }
+            if let Some(value) = value {
+                buf.push_str(&python_str(value));
+            }
+        }
         buf.push('\n');
     }
     for (key, value) in nested {
-        format_value(value, buf, Some(key), None)?;
+        format_value(value, buf, Some(&key.to_uppercase()), None)?;
     }
     Ok(())
 }
 
 /// Returns the sorted keys of the scalars in the maps, which fails on the
 /// other values.
-fn scalar_keys(values: &[Value]) -> Result<Vec<String>, String> {
+fn scalar_keys(values: &[Value]) -> Result<Vec<&str>, String> {
     let mut keys = Vec::new();
     for value in values {
         let Value::Map(pairs) = value else {
@@ -128,7 +131,7 @@ fn scalar_keys(values: &[Value]) -> Result<Vec<String>, String> {
         };
         for (key, value) in pairs {
             if !value.is_container() {
-                keys.push(key.clone());
+                keys.push(key.as_str());
             }
         }
     }
