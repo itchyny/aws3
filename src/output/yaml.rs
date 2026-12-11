@@ -215,6 +215,16 @@ impl Emitter {
 
     fn write_single_quoted(&mut self, value: &str, allow_breaks: bool) {
         self.write_indicator("'", true, false, false);
+        // The scalar is written at once if it has nothing to escape or fold.
+        if !value.contains(|ch| ch == '\'' || is_break(ch))
+            && (!allow_breaks || self.column + value.chars().count() <= BEST_WIDTH)
+        {
+            self.write(value);
+            self.write_indicator("'", false, false, false);
+            self.whitespace = false;
+            self.indention = false;
+            return;
+        }
         let chars: Vec<char> = value.chars().collect();
         let (mut spaces, mut breaks) = (false, false);
         for (index, &ch) in chars.iter().enumerate() {
@@ -345,6 +355,22 @@ fn is_printable(ch: char) -> bool {
 }
 
 fn analyze(value: &str) -> Analysis {
+    // The scalars of ASCII alphanumerics and `_-./` starting with an
+    // alphanumeric, like the names of the members, have nothing to analyze.
+    if value
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-./".contains(&b))
+    {
+        return Analysis {
+            multiline: false,
+            allow_block_plain: true,
+            allow_single_quoted: true,
+        };
+    }
     let mut chars = value.chars().enumerate().peekable();
     let mut block_indicators = false;
     let (mut line_breaks, mut special_characters) = (false, false);
@@ -416,27 +442,37 @@ fn analyze(value: &str) -> Analysis {
 /// Returns whether the plain scalar is resolved to a type other than string by
 /// the resolver of YAML 1.2 of ruamel.yaml, which needs to be quoted. The
 /// empty string is resolved to null. The resolvers are looked up by the first
-/// character, so the other strings skip the patterns.
+/// character, so the patterns of the other characters are skipped.
 fn is_implicit_non_string(value: &str) -> bool {
-    static PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    static PATTERNS: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
         [
-            r"^(?:true|True|TRUE|false|False|FALSE)$",
-            r"^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+]?[0-9]+)?|[-+]?(?:[0-9][0-9_]*)(?:[eE][-+]?[0-9]+)|[-+]?\.[0-9_]+(?:[eE][-+][0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
-            r"^(?:[-+]?0b[0-1_]+|[-+]?0o?[0-7_]+|[-+]?[0-9_]+|[-+]?0x[0-9a-fA-F_]+)$",
-            r"^(?:<<)$",
-            r"^(?:~|null|Null|NULL|)$",
-            r"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$",
-            r"^(?:=)$",
+            ("tTfF", r"^(?:true|True|TRUE|false|False|FALSE)$"),
+            (
+                "-+0123456789.",
+                r"^(?:[-+]?(?:[0-9][0-9_]*)\.[0-9_]*(?:[eE][-+]?[0-9]+)?|[-+]?(?:[0-9][0-9_]*)(?:[eE][-+]?[0-9]+)|[-+]?\.[0-9_]+(?:[eE][-+][0-9]+)?|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$",
+            ),
+            (
+                "-+0123456789",
+                r"^(?:[-+]?0b[0-1_]+|[-+]?0o?[0-7_]+|[-+]?[0-9_]+|[-+]?0x[0-9a-fA-F_]+)$",
+            ),
+            ("<", r"^(?:<<)$"),
+            ("~nN", r"^(?:~|null|Null|NULL)$"),
+            (
+                "0123456789",
+                r"^(?:[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]|[0-9][0-9][0-9][0-9]-[0-9][0-9]?-[0-9][0-9]?(?:[Tt]|[ \t]+)[0-9][0-9]?:[0-9][0-9]:[0-9][0-9](?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9][0-9]?(?::[0-9][0-9])?))?)$",
+            ),
+            ("=", r"^(?:=)$"),
         ]
-        .iter()
-        .map(|pattern| Regex::new(pattern).expect("valid pattern"))
+        .into_iter()
+        .map(|(first, pattern)| (first, Regex::new(pattern).expect("valid pattern")))
         .collect()
     });
-    value
-        .chars()
-        .next()
-        .is_none_or(|ch| "-+.0123456789<=FNTfnt~".contains(ch))
-        && PATTERNS.iter().any(|pattern| pattern.is_match(value))
+    let Some(first) = value.chars().next() else {
+        return true;
+    };
+    PATTERNS
+        .iter()
+        .any(|(chars, pattern)| chars.contains(first) && pattern.is_match(value))
 }
 
 #[cfg(test)]
