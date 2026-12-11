@@ -2,6 +2,7 @@
 //! strings rather than on file system objects.
 
 use std::path::MAIN_SEPARATOR as SEP;
+use std::sync::LazyLock;
 
 /// Returns the absolute and normalized path in the same way as
 /// `os.path.abspath` of Python, without resolving symbolic links.
@@ -48,9 +49,11 @@ pub fn relative_path(path: &str) -> String {
         Some(index) => (&path[..index], &path[index + 1..]),
         None => ("", path),
     };
-    let cwd = abspath(".");
+    // The current directory is not changed while running.
+    static CWD: LazyLock<String> = LazyLock::new(|| abspath("."));
+    let cwd = &*CWD;
     let dirname = abspath(if dirname.is_empty() { "/" } else { dirname });
-    let relative = relpath(&dirname, &cwd);
+    let relative = relpath(&dirname, cwd);
     format!("{relative}{SEP}{basename}")
 }
 
