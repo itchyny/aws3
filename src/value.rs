@@ -89,7 +89,9 @@ impl Value {
     fn write_json_pretty(&self, buf: &mut String, depth: usize) {
         let indent = |buf: &mut String, depth: usize| {
             buf.push('\n');
-            buf.push_str(&" ".repeat(4 * depth));
+            for _ in 0..depth {
+                buf.push_str("    ");
+            }
         };
         match self {
             Self::List(values) if !values.is_empty() => {
@@ -111,18 +113,47 @@ impl Value {
                         buf.push(',');
                     }
                     indent(buf, depth + 1);
-                    buf.push_str(&serde_json::to_string(key).unwrap_or_default());
+                    write_json_string(buf, key);
                     buf.push_str(": ");
                     value.write_json_pretty(buf, depth + 1);
                 }
                 indent(buf, depth);
                 buf.push('}');
             }
+            Self::Str(value) => write_json_string(buf, value),
             // The floats are formatted like `json.dumps` of Python.
             Self::Float(value) if value.is_finite() => buf.push_str(&python_float(*value)),
             _ => buf.push_str(&self.to_json()),
         }
     }
+}
+
+/// Writes the string quoted in JSON, which keeps the non-ASCII characters.
+fn write_json_string(buf: &mut String, value: &str) {
+    buf.push('"');
+    let mut start = 0;
+    for (i, b) in value.bytes().enumerate() {
+        let escape = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            0..0x20 => "",
+            _ => continue,
+        };
+        buf.push_str(&value[start..i]);
+        if escape.is_empty() {
+            let _ = write!(buf, "\\u{b:04x}");
+        } else {
+            buf.push_str(escape);
+        }
+        start = i + 1;
+    }
+    buf.push_str(&value[start..]);
+    buf.push('"');
 }
 
 /// Returns the value of the key in the pairs of a map.
