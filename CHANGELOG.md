@@ -1,4 +1,20 @@
 # Changelog
+## [v0.5.2](https://github.com/itchyny/aws3/compare/v0.5.1..v0.5.2) (2026-12-15)
+* list the local files on `cp`, `mv`, and `sync` with one `stat` for each file, opening only
+  the files whose permission bits do not allow everyone to read them, which makes the
+  listings of many files faster
+* skip the local files denied by the access control lists on the failures of the uploads
+  with the same warning as the files not readable by the permission bits
+* match the paths against the patterns of `--exclude` and `--include` options by the literal
+  parts first, which makes the filters on many objects and files faster
+* format the outputs of `api` as JSON, YAML, text, and table with fewer allocations, which
+  makes the outputs of large responses faster
+* look up the current directory once on `cp`, `mv`, and `sync` instead of for each file
+  transferred, which makes the transfers of many files faster
+* show the revision of the commit in the output of `--version` option of the binaries built
+  from the git repository, including the binaries of the releases, and show the name as
+  `aws3` in the output of the subcommands
+
 ## [v0.5.1](https://github.com/itchyny/aws3/compare/v0.5.0..v0.5.1) (2026-12-06)
 * decode the keys listed on `ls`, `cp`, `mv`, `rm`, and `sync` only when the response is
   URL-encoded, so that the storages ignoring the encoding type do not get other objects
