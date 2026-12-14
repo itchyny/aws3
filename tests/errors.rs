@@ -15,6 +15,12 @@ fn invalid_arguments() {
     let result = env.run(&["cp", "a", "s3://bucket/", "--acl", "invalid"]);
     assert_eq!(result.code, 252);
     let result = env.run(&["--version"]).success();
+    assert!(
+        result
+            .stdout
+            .starts_with(concat!("aws3 ", env!("CARGO_PKG_VERSION"), " ("))
+    );
+    let result = env.run(&["api", "list-buckets", "--version"]).success();
     assert!(result.stdout.starts_with("aws3 "));
     let result = env.run(&["ls", "--help"]).success();
     assert!(result.stdout.contains("--recursive"));

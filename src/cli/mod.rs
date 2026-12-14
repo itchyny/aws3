@@ -13,8 +13,11 @@ pub use api::*;
 /// Exit code of the AWS CLI on parameter validation errors.
 const EXIT_PARAM_VALIDATION: i32 = 252;
 
+/// The version with the revision, set by the build script.
+pub const VERSION: &str = env!("AWS3_VERSION");
+
 #[derive(Debug, Parser)]
-#[command(version, about, propagate_version = true)]
+#[command(version = VERSION, about, propagate_version = true)]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
@@ -42,7 +45,13 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<OsString> + Clone,
     {
-        let matches = Self::command().try_get_matches_from(args)?;
+        // The subcommands print the version as aws3, not as aws3-cp.
+        let matches = Self::command()
+            .mut_subcommands(|c| {
+                c.display_name("aws3")
+                    .mut_subcommands(|c| c.display_name("aws3"))
+            })
+            .try_get_matches_from(args)?;
         let mut cli = Self::from_arg_matches(&matches)?;
         let filter = match &mut cli.command {
             Command::Cp(args) => Some(&mut args.transfer.filter),
